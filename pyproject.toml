@@ -1,0 +1,7 @@
+[tool.pytest.ini_options]
+testpaths = ["mlops/tests"]
+python_files = ["test_*.py"]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::UserWarning",
+]
