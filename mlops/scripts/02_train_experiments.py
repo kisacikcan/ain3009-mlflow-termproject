@@ -52,6 +52,7 @@ def run_experiment(name: str, estimator, params: dict, X_train, y_train, X_test,
 
         mlflow.log_params(params)
         mlflow.log_param("model_family", name)
+        mlflow.set_tag("phase", "hand_picked")
         mlflow.log_metrics(metrics)
         mlflow.sklearn.log_model(pipe, name="model", input_example=X_train.head(3))
 
