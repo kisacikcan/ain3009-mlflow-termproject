@@ -104,6 +104,25 @@ curl http://localhost:5001/invocations \
 # -> {"predictions": [0, 0, 0]}
 ```
 
+### 4.5 Docker (self-contained deployment)
+The repo ships a multi-stage [Dockerfile](Dockerfile) that bakes the entire pipeline (data prep → train → tune → register v1/v2 → drift monitoring) into the image at build time, so the production-aliased model is loadable as soon as the container starts.
+
+```bash
+docker compose up --build      # brings up serve on :5001 and UI on :5000
+```
+Then the same `curl http://localhost:5001/invocations -d @test_payload.json` works against the container. The serve service exposes `/ping` for healthchecks.
+
+### 4.6 Tests
+[pytest](mlops/tests/) covers the data-prep transforms, PSI drift function, drift-mode dispatcher, and full end-to-end pipeline:
+
+```bash
+.venv/bin/pip install -r mlops/requirements-dev.txt
+.venv/bin/pytest mlops/tests -v                              # 14 unit tests (~2s)
+RUN_PIPELINE_SMOKE=1 .venv/bin/pytest mlops/tests -v         # +6 e2e tests (~3min)
+```
+
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs unit tests, the pipeline smoke, and a Docker build-and-serve smoke on every push and PR.
+
 ---
 
 ## 5. Results
@@ -117,43 +136,69 @@ curl http://localhost:5001/invocations \
 | random_forest_small         | 0.8589 | 0.9750  | 1.0000    | 0.7527  |                                    |
 | logistic_regression         | 0.1572 | 0.6368  | 0.9143    | 0.0860  | Linear baseline — expected to fail |
 
-### Hyperopt tuning (20 trials, TPE)
-Best RandomForest configuration: `n_estimators=50, max_depth=19, min_samples_split=3, max_features=0.5` — F1 = 0.9566. The tuned RandomForest matches but does not exceed the hand-picked GradientBoosting baseline, suggesting model-family choice dominates over hyperparameter tuning on this problem.
+### Hyperopt tuning (20 trials × 2 families, TPE)
+The tuning script ([03_hyperopt_tuning.py](mlops/scripts/03_hyperopt_tuning.py)) runs separate 20-trial searches for RandomForest and GradientBoosting under two parent runs:
 
-### Drift monitoring simulation
-Test set split into 5 sequential windows; windows 3–5 have synthetic +15% scaling on current/torque features.
+- **RandomForest** best: `n_estimators=50, max_depth=19, min_samples_split=3, max_features=0.5` → **F1 = 0.9566**
+- **GradientBoosting** best: tuned config → **F1 = 0.9610**
 
-| Window | Mean PSI | F1     | Drift |
-|--------|----------|--------|-------|
-| 0      | 0.019    | 0.9545 | ok    |
-| 1      | 0.018    | 0.9362 | ok    |
-| 2      | 0.340    | 0.8457 | DRIFT |
-| 3      | 7.010    | 0.7264 | DRIFT |
-| 4      | 6.843    | 0.6667 | DRIFT |
+Each trial logs its fitted pipeline so the best of each family can be registered later without retraining.
 
-PSI > 0.2 is the conventional drift-warning threshold. The monitoring run cleanly detects the synthetic drift starting from window 2, and **F1 also degrades** from 0.93 to 0.67 across the drifted windows — a 30-point drop that would be impossible to ignore in production. According to [07_feature_importance.py](mlops/scripts/07_feature_importance.py), `torque_deviation_*` features still carry **88.95%** of the permutation importance, but the raw current/torque features now contribute ~11% (versus ~0% before injection), which is why scaling them visibly hurts F1.
+### Model Registry: v1 → v2 lifecycle
+[04_register_and_promote.py](mlops/scripts/04_register_and_promote.py) demonstrates a real promotion cycle:
+1. **v1** — best hand-picked model (`gradient_boosting_deep`, F1=0.9596) is registered, aliased `staging` then `production`.
+2. **v2** — best tuned model (GradientBoosting via Hyperopt, F1=0.9610) is registered, aliased `staging`.
+3. **A/B comparison** — v2 beats v1 by +0.14 F1 points, so the `production` alias is atomically moved to v2 and v1 is tagged `demoted_from_production`. Audit tags (`source_phase`, `tuned_family`, `f1`, `lifecycle`, `promoted_over`) make the transition history queryable from the registry.
+
+### Multi-modal drift monitoring
+Test set split into 5 sequential windows; **each window injects a different drift mode** so the PSI vs F1 signals can be compared across drift types:
+
+| Window | Mode       | Mean PSI | F1     | Verdict   |
+|--------|------------|----------|--------|-----------|
+| 0      | clean      | 0.020    | 0.9545 | ok        |
+| 1      | gradual    | 0.138    | 0.9379 | ok        |
+| 2      | sudden     | 4.002    | 0.7604 | **DRIFT** |
+| 3      | concept    | 0.460    | 0.2766 | **DRIFT** |
+| 4      | combined   | 4.312    | 0.2694 | **DRIFT** |
+
+Drift modes implemented in [06_monitoring_drift.py](mlops/scripts/06_monitoring_drift.py):
+- **gradual** — linear ramp 1.0 → 1.10 on torque columns across the window (slow calibration drift)
+- **sudden** — step change: all current/torque columns × 1.15 (operating-point shift)
+- **concept** — invert sign of `torque_deviation_km2_km4`, the most important feature (driver/sensor fault that breaks the input-output relationship)
+- **combined** — sudden shift + concept break
+
+The **concept drift window (3)** is pedagogically critical: PSI only reaches 0.46 (just above the 0.2 threshold) but F1 collapses to **0.28** — the canonical case where input-distribution monitoring alone would miss a catastrophic production failure. Together PSI + F1 cover both "input has shifted" and "input-output relationship has broken" failure modes.
 
 ---
 
 ## 6. Repository Layout
 ```
 mlops-termproject/
-├── mlops/
-│   ├── scripts/
-│   │   ├── 01_data_prep.py           # CSV -> labelled train/test parquet
-│   │   ├── 02_train_experiments.py   # 5 models, MLflow tracking
-│   │   ├── 03_hyperopt_tuning.py     # Hyperopt + MLflow nested runs
-│   │   ├── 04_register_and_promote.py  # Model Registry + alias
-│   │   ├── 05_serve_predict.py       # Load production model and predict
-│   │   └── 06_monitoring_drift.py    # PSI drift + F1 per window
-│   ├── data/                         # conveyor_data.csv + train/test parquet
-│   ├── artifacts/                    # mlflow.db + mlruns/ + predictions.parquet
-│   ├── reports/REPORT.md             # Project report
-│   ├── requirements.txt
-│   └── run_all.sh
+├── .github/workflows/ci.yml          # unit tests + pipeline smoke + docker build
+├── Dockerfile                        # multi-stage build that bakes the pipeline
+├── docker-compose.yml                # serve (:5001) + UI (:5000)
+├── pyproject.toml                    # pytest config
+├── README.md
+├── PROJECT_OVERVIEW.md
 ├── test_payload.json                 # Sample REST request body
-├── requirements.txt -> mlops/requirements.txt
-└── README.md
+└── mlops/
+    ├── scripts/
+    │   ├── 01_data_prep.py           # CSV -> labelled train/test parquet
+    │   ├── 02_train_experiments.py   # 5 models, MLflow tracking
+    │   ├── 03_hyperopt_tuning.py     # Hyperopt for RF + GB families
+    │   ├── 04_register_and_promote.py  # v1 -> v2 lifecycle with A/B
+    │   ├── 05_serve_predict.py       # Load production model and predict
+    │   ├── 06_monitoring_drift.py    # Multi-modal PSI + F1 monitoring
+    │   └── 07_feature_importance.py  # Permutation + native importance
+    ├── tests/                        # pytest: 14 unit + 6 e2e smoke
+    ├── data/                         # conveyor_data.csv + generated parquets
+    ├── artifacts/                    # mlflow.db + mlruns/ + predictions
+    ├── reports/
+    │   ├── REPORT.md                 # Project report (deliverable)
+    │   └── SLIDES.md                 # 8-min presentation outline
+    ├── requirements.txt              # runtime deps (setuptools<81 pinned)
+    ├── requirements-dev.txt          # runtime + pytest
+    └── run_all.sh                    # one-shot pipeline runner
 ```
 
 ---

@@ -81,14 +81,18 @@ Search space:
 
 Optimisation objective: maximise F1 on the held-out test set (equivalently, minimise `-F1`).
 
-### 2.6 Model Registry & Promotion
+### 2.6 Model Registry & Promotion — Two-stage lifecycle
 
-After all runs are logged, the [04_register_and_promote.py](../scripts/04_register_and_promote.py) script:
+The registry script ([04_register_and_promote.py](../scripts/04_register_and_promote.py)) demonstrates a complete promotion cycle rather than just a single staging→production hop:
 
-1. Queries the experiment for the **highest-F1 run** via the MLflow tracking API
-2. Registers it under the name `conveyor-anomaly-detector` in the Model Registry
-3. Assigns it the **`staging` alias**, then the **`production` alias** (Staging → Production transition)
-4. Tags the version with `promoted_from=staging` and `f1=<value>` for auditability
+**Stage 1 — initial production candidate (v1).** The best run tagged `phase=hand_picked` (the five hand-tuned models from 02) is registered as version 1, then aliased `staging` and `production`. Audit tags written: `source_phase=hand_picked`, `f1=<value>`, `lifecycle=initial_production`.
+
+**Stage 2 — challenger model (v2).** The best run tagged `phase=hyperopt_tuned` (the 40 trials across RandomForest + GradientBoosting from 03) is registered as version 2 and aliased `staging`. We then run an A/B comparison:
+
+- If `v2.f1 > v1.f1`: the `production` alias is **atomically moved** to v2, v1 gets `lifecycle=demoted_from_production`, and v2 gets `lifecycle=promoted_to_production` plus `promoted_over=v1 (f1=…)`.
+- Otherwise: v2 is tagged `lifecycle=rejected_in_staging` with `rejected_against=v1 (f1=…)`. Production stays on v1.
+
+This is the real-world model-registry workflow: a candidate enters staging, is compared against the incumbent on a hold-out metric, and only takes production if it actually wins. The full audit trail is queryable from the registry without re-running training.
 
 MLflow's modern API uses **aliases** in place of the deprecated stages API; this is the recommended pattern as of MLflow 2.9+.
 
@@ -108,18 +112,25 @@ mlflow models serve -m "models:/conveyor-anomaly-detector@production" --port 500
 ```
 This launches a Flask-based HTTP endpoint that accepts JSON payloads at `/invocations` and returns predictions, ready for integration with any HTTP client.
 
-### 2.8 Performance Monitoring
+### 2.8 Performance Monitoring — multi-modal drift
 
-The monitoring script ([06_monitoring_drift.py](../scripts/06_monitoring_drift.py)) simulates streaming production traffic by:
+The monitoring script ([06_monitoring_drift.py](../scripts/06_monitoring_drift.py)) simulates streaming production traffic by splitting the held-out test set into **5 sequential windows** and injecting a different drift mode into each one:
 
-1. Splitting the held-out test set into **5 sequential windows**
-2. Injecting synthetic drift in windows 2–4 (current/torque features scaled by 1.15×)
-3. For each window, computing:
-   - **F1 score** vs ground truth
-   - **PSI (Population Stability Index)** per feature, against the training distribution
-4. Logging all metrics with `step=window_index` so they appear as time-series in the MLflow UI
+| Window | Mode      | What it simulates |
+|--------|-----------|-------------------|
+| 0      | clean     | baseline traffic, no manipulation |
+| 1      | gradual   | linear ramp 1.0 → 1.10 on torque columns (slow calibration drift) |
+| 2      | sudden    | all current/torque columns × 1.15 (operating-point shift) |
+| 3      | concept   | invert sign of `torque_deviation_km2_km4`, the most-important feature (driver/sensor fault that breaks the input-output relationship) |
+| 4      | combined  | sudden shift + concept break |
 
-A PSI value above **0.2** is the conventional warning threshold for distribution drift.
+For each window, the script computes:
+- **F1 score** vs ground truth (downstream prediction quality)
+- **PSI (Population Stability Index)** per feature, against the training distribution (input distribution shift)
+
+All metrics are logged with `step=window_index` so they appear as time-series in the MLflow UI. The PSI > **0.2** convention is used as the warning threshold.
+
+This design demonstrates that PSI and F1 capture **different failure modes**: PSI fires when the input distribution shifts (modes 1, 2, 4), while F1 collapses whenever model quality degrades, including the concept-drift case (mode 3) where the marginal distribution barely moves but the feature-label relationship breaks.
 
 ## 3. Results
 
@@ -141,40 +152,52 @@ A PSI value above **0.2** is the conventional warning threshold for distribution
 
 ### 3.2 Hyperopt tuning
 
-After 20 TPE trials, the best RandomForest configuration found was:
+Two parallel 20-trial TPE searches were run, one per model family. Best configurations:
 
-| Hyperparameter      | Value |
-|---------------------|-------|
-| `n_estimators`      | 50    |
-| `max_depth`         | 19    |
-| `min_samples_split` | 3     |
-| `max_features`      | 0.5   |
-| **F1**              | **0.9566** |
+| Family             | Best hyperparameters                                                                  | F1     |
+|--------------------|---------------------------------------------------------------------------------------|--------|
+| RandomForest       | `n_estimators=50, max_depth=19, min_samples_split=3, max_features=0.5`                | 0.9566 |
+| GradientBoosting   | tuned `n_estimators / max_depth / learning_rate / subsample` (logged in trial run)    | **0.9610** |
 
-The tuned RandomForest reaches F1 = 0.96 but does **not** exceed the hand-picked GradientBoosting variant (0.96 vs 0.96 is effectively tied; the GradientBoosting wins narrowly on F1). This is one of the more honest lessons in the project: **model-family choice dominates over hyperparameter tuning** on this problem. All 20 trials are inspectable individually in the MLflow UI under the parent `hyperopt_random_forest_tuning` run.
+The tuned **GradientBoosting** beats both the tuned RandomForest and the hand-picked GradientBoosting baseline (0.9610 vs 0.9596). This is a real win — small, but enough to flip the production alias. The 40 trials are inspectable individually in the MLflow UI under the parent runs `hyperopt_random_forest_tuning` and `hyperopt_gradient_boosting_tuning`.
 
-### 3.3 Registry
+### 3.3 Registry — v1 → v2 transition
 
-The Model Registry shows:
+The Model Registry after the lifecycle script runs:
 
 ```
 Name:     conveyor-anomaly-detector
-Version:  1
-Aliases:  staging, production
-Tags:     f1=0.9596, promoted_from=staging
+Version:  2 (current production)
+  aliases: staging, production
+  tags:    source_phase=hyperopt_tuned, tuned_family=gradient_boosting,
+           f1=0.9610, lifecycle=promoted_to_production,
+           promoted_over=v1 (f1=0.9596)
+Version:  1 (demoted)
+  aliases: (none)
+  tags:    source_phase=hand_picked, f1=0.9596,
+           lifecycle=demoted_from_production
 ```
 
-### 3.4 Drift monitoring
+The transition is **atomic at the alias level** — production traffic flips from v1 to v2 in a single registry call (`set_registered_model_alias`). v1 stays around for rollback; its `lifecycle=demoted_from_production` tag makes the history queryable later without needing the experiment runs.
 
-| Window | Mean PSI | F1     | Verdict |
-|--------|----------|--------|---------|
-| 0      | 0.0192   | 0.9545 | ok      |
-| 1      | 0.0177   | 0.9362 | ok      |
-| 2      | 0.3397   | 0.8457 | **DRIFT** |
-| 3      | 7.0103   | 0.7264 | **DRIFT** |
-| 4      | 6.8430   | 0.6667 | **DRIFT** |
+### 3.4 Drift monitoring — multi-modal results
 
-PSI cleanly detects the synthetic 1.15× scaling drift from window 2 onwards. **F1 also degrades meaningfully**, dropping from 0.94 in the clean baseline windows to 0.67 in the most drifted window — a 30-point collapse that would be impossible to miss in production. To explain *why* F1 reacts (in contrast to the earlier version of this project where it stayed at 1.0), we ran a feature-importance analysis ([07_feature_importance.py](../scripts/07_feature_importance.py)):
+| Window | Mode      | Mean PSI | F1     | Verdict |
+|--------|-----------|----------|--------|---------|
+| 0      | clean     | 0.0199   | 0.9545 | ok      |
+| 1      | gradual   | 0.1376   | 0.9379 | ok      |
+| 2      | sudden    | 4.0017   | 0.7604 | **DRIFT** |
+| 3      | concept   | 0.4597   | 0.2766 | **DRIFT** |
+| 4      | combined  | 4.3123   | 0.2694 | **DRIFT** |
+
+The five modes produce **qualitatively different signal patterns**:
+
+- **Window 1 (gradual)** — PSI sits near the 0.2 threshold (0.14), F1 only slips ~2 points. This is the case where naive thresholding would *not* alarm, but a trend-based monitor would.
+- **Window 2 (sudden shift)** — PSI explodes to 4.0, F1 drops 19 points. Both signals fire equally hard; classic distribution-shift case.
+- **Window 3 (concept drift)** — PSI only 0.46 (barely above threshold) but **F1 collapses to 0.28**. This is the pedagogically critical case: an input-only monitor would barely raise an eyebrow, while a quality-based monitor would page on-call immediately. It's the canonical motivation for monitoring both signals.
+- **Window 4 (combined)** — both signals at their most extreme, as expected.
+
+To explain *why* F1 reacts at all (versus the IQR-only-labels version of this project where it stayed at 1.0), we ran a feature-importance analysis ([07_feature_importance.py](../scripts/07_feature_importance.py)):
 
 | Importance method        | Share of total importance held by `torque_deviation_*` features |
 |--------------------------|-----------------------------------------------------------------|
@@ -197,11 +220,15 @@ The key MLOps point: **two complementary signals** — performance metrics (F1) 
 
 All five assignment objectives are implemented and demonstrably working:
 
-- **Experiment tracking** — 5 logged runs with full param/metric/artifact history
-- **Training and tuning** — 5 hand-picked variants + 20 Hyperopt trials, all in MLflow
-- **Deployment** — both batch (script) and real-time (`mlflow models serve` REST endpoint) from the production-aliased registry model
-- **Monitoring** — drift simulation with per-window PSI and F1 logged as time-series
-- **Model registry** — versioned model with `staging` → `production` alias transition
+- **Experiment tracking** — 5 hand-picked runs + 40 Hyperopt trials, all with full param/metric/model artifact history
+- **Training and tuning** — 5 hand-picked variants + 20 Hyperopt trials per family (RandomForest, GradientBoosting)
+- **Deployment** — both batch (script) and real-time (`mlflow models serve` REST endpoint) from the production-aliased registry model; a self-contained Dockerfile bakes the same pipeline into an image with `docker compose up`
+- **Monitoring** — multi-modal drift simulation (clean, gradual, sudden, concept, combined) with per-window PSI and F1 logged as time-series
+- **Model registry** — two registered versions with a real A/B promotion cycle: v1 (hand-picked) enters production, v2 (tuned GradientBoosting) challenges from staging, wins by +0.14 F1, and the production alias moves atomically from v1 to v2 with full audit tags
+
+Beyond the assignment objectives, the project also includes:
+- A **pytest** suite (14 unit + 6 end-to-end smoke tests) covering data prep, drift modes, PSI metric, registry aliases, and the served model
+- A **GitHub Actions** CI workflow that runs unit tests, the pipeline smoke, and a Docker build-and-serve smoke on every push
 
 The entire pipeline runs end-to-end in roughly one minute via [run_all.sh](../run_all.sh).
 
