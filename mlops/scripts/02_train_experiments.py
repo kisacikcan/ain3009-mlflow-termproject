@@ -1,7 +1,7 @@
-"""Train several anomaly-detection models and log every run to MLflow.
+"""Train five different models and log every run to MLflow.
 
-Each model variant is a separate MLflow run under one experiment, with
-parameters, metrics, and the fitted sklearn pipeline logged as artifacts.
+Every model is a separate MLflow run inside one experiment. We log the
+parameters, the metrics and the fitted sklearn pipeline as a model file.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from sklearn.preprocessing import StandardScaler
 ROOT = Path(__file__).resolve().parents[1]
 TRACKING_URI = f"sqlite:///{ROOT / 'artifacts' / 'mlflow.db'}"
 ARTIFACT_DIR = ROOT / "artifacts" / "mlruns"
-EXPERIMENT = "conveyor-anomaly-detection"
+EXPERIMENT = "lineprotect-detection"
 
 
 def load_data() -> tuple[pd.DataFrame, pd.Series, pd.DataFrame, pd.Series]:

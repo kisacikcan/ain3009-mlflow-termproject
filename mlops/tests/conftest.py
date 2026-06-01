@@ -1,4 +1,4 @@
-"""Pytest fixtures and helpers for loading numbered script files as modules."""
+"""Pytest fixtures and helpers. Load numbered script files as modules."""
 from __future__ import annotations
 
 import importlib.util
@@ -14,7 +14,7 @@ DATA = Path(__file__).resolve().parents[1] / "data"
 
 
 def load_script(filename: str) -> ModuleType:
-    """Load a numbered script (e.g. '01_data_prep.py') as an importable module."""
+    """Load a numbered script like '01_data_prep.py' as a Python module."""
     path = SCRIPTS / filename
     spec = importlib.util.spec_from_file_location(filename.removesuffix(".py"), path)
     assert spec and spec.loader
@@ -35,7 +35,7 @@ def drift_module():
 
 @pytest.fixture
 def synthetic_telemetry() -> pd.DataFrame:
-    """Small in-memory dataframe with the same schema as conveyor_data.csv."""
+    """Small fake dataframe with the same columns as conveyor_data.csv."""
     rng = np.random.default_rng(0)
     n = 500
     df = pd.DataFrame({

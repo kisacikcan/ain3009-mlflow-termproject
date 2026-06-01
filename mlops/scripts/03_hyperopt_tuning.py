@@ -1,9 +1,9 @@
-"""Hyperparameter tuning for two model families using Hyperopt + MLflow.
+"""Hyperparameter tuning for two model families with Hyperopt and MLflow.
 
-We tune both RandomForest and GradientBoosting under separate parent runs so
-the registry promotion step (04) can compare hand-picked vs tuned models on
-an equal footing. Each trial logs its fitted pipeline as a model artifact so
-the best trial can be registered without retraining.
+We tune RandomForest and GradientBoosting under two parent runs so the
+registry step (04) can compare hand picked models against tuned ones.
+Every trial saves its fitted pipeline so the best one can be registered
+later without training again.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from sklearn.preprocessing import StandardScaler
 
 ROOT = Path(__file__).resolve().parents[1]
 TRACKING_URI = f"sqlite:///{ROOT / 'artifacts' / 'mlflow.db'}"
-EXPERIMENT = "conveyor-anomaly-detection"
+EXPERIMENT = "lineprotect-detection"
 MAX_EVALS = 20
 
 

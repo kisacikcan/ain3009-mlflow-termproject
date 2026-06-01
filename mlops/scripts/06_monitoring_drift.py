@@ -1,24 +1,25 @@
-"""Simulate incoming production traffic and log multi-modal drift to MLflow.
+"""Simulate streaming traffic and log many kinds of drift to MLflow.
 
-Splits the held-out test set into five sequential "monitoring windows" to
-emulate streaming traffic. Each window injects a different class of drift so
-the PSI + F1 signals can be compared across drift modes:
+The held out test set is split into 5 windows in order. Each window gets a
+different kind of drift, so we can see how PSI and F1 react to each one:
 
-  Window 0 — clean baseline (no injection)
-  Window 1 — gradual drift: torque columns scaled by a linear ramp 1.0 -> 1.10
-  Window 2 — sudden distribution shift: all current/torque columns x 1.15
-  Window 3 — concept drift: invert sign of torque_deviation_km2_km4 (the
-             single most important feature in the production model). Marginal
-             distributions stay similar but the input-to-label relationship
-             breaks, which PSI per feature may miss while F1 collapses.
-  Window 4 — combined extreme drift: window-2 shift + window-3 concept break
+  Window 0: clean baseline, no injection
+  Window 1: gradual drift, linear ramp 1.0 to 1.10 on torque columns
+  Window 2: sudden shift, all current and torque columns multiplied by 1.15
+  Window 3: concept drift, sign of torque_deviation_km2_km4 is flipped.
+            This feature is the most important one for the model. The
+            marginal distribution stays close to normal so PSI is mild but
+            the relation between input and label is broken so F1 falls
+            very hard.
+  Window 4: combined extreme, sudden shift plus the concept break
 
-Per window we log F1, mean PSI, and per-feature PSI as time-series (step=i),
-plus the drift mode as a string tag so the run is interpretable from the UI.
+For each window we log F1, mean PSI and per feature PSI as a time series
+(step=i). We also save the drift mode of the window as a tag so the run
+is readable in the UI.
 
-The conventional PSI > 0.2 warning threshold flags input-distribution shifts;
-F1 drops flag downstream prediction quality. Together they distinguish
-"input has shifted" from "input-output relationship has broken".
+PSI > 0.2 is the common warning level for input drift. Big F1 drops mean
+the model is no longer doing its job. Together they cover both "the input
+has shifted" and "the input to label relation is broken" cases.
 """
 from __future__ import annotations
 
@@ -32,8 +33,8 @@ from sklearn.metrics import f1_score
 
 ROOT = Path(__file__).resolve().parents[1]
 TRACKING_URI = f"sqlite:///{ROOT / 'artifacts' / 'mlflow.db'}"
-EXPERIMENT = "conveyor-anomaly-monitoring"
-MODEL_URI = "models:/conveyor-anomaly-detector@production"
+EXPERIMENT = "lineprotect-monitoring"
+MODEL_URI = "models:/lineprotect-anomaly-detector@production"
 N_WINDOWS = 5
 PSI_THRESHOLD = 0.2
 
@@ -42,7 +43,7 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 
 
 def psi(expected: np.ndarray, actual: np.ndarray, bins: int = 10) -> float:
-    """Population Stability Index between two 1-D distributions."""
+    """Population Stability Index between two 1D distributions."""
     edges = np.unique(np.quantile(expected, np.linspace(0, 1, bins + 1)))
     if len(edges) < 3:
         return 0.0
@@ -55,7 +56,7 @@ def psi(expected: np.ndarray, actual: np.ndarray, bins: int = 10) -> float:
 
 
 def inject_window_drift(window_df: pd.DataFrame, mode: str) -> pd.DataFrame:
-    """Return a copy of `window_df` with the drift pattern for `mode` applied."""
+    """Return a copy of window_df with the drift for the given mode applied."""
     df = window_df.copy()
     current_torque_cols = [c for c in df.columns if "actual" in c]
 
@@ -63,7 +64,7 @@ def inject_window_drift(window_df: pd.DataFrame, mode: str) -> pd.DataFrame:
         return df
 
     if mode == "gradual":
-        # Linear ramp 1.0 -> 1.10 across the window on torque columns only.
+        # Linear ramp 1.0 to 1.10 on torque columns only.
         torque_cols = [c for c in current_torque_cols if "torque" in c]
         n = len(df)
         ramp = np.linspace(1.0, 1.10, n)
@@ -72,14 +73,14 @@ def inject_window_drift(window_df: pd.DataFrame, mode: str) -> pd.DataFrame:
         return df
 
     if mode == "sudden":
-        # Step change: every current/torque column scaled by 1.15x.
+        # Step change. All current and torque columns are scaled by 1.15.
         df[current_torque_cols] = df[current_torque_cols] * 1.15
         return df
 
     if mode == "concept":
-        # Invert the sign of the single most important deviation feature so
-        # the marginal distribution looks similar (PSI may stay low) but the
-        # feature-label relationship breaks (F1 collapses).
+        # Flip the sign of the most important deviation feature. The
+        # marginal distribution still looks similar (PSI may stay low) but
+        # the feature to label relation is broken so F1 should fall.
         df["torque_deviation_km2_km4"] = -df["torque_deviation_km2_km4"]
         return df
 

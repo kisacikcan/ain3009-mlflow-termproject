@@ -1,15 +1,16 @@
 """Feature importance analysis for the production model.
 
-This script answers a finding raised by the drift monitoring run: even though
-mean PSI jumped to 7+ on current/torque features, the F1 score stayed at 1.0.
-Hypothesis: the production model relies almost entirely on the engineered
-`torque_deviation_*` features, which were NOT scaled in the drift simulation.
+The first version of the drift monitor showed mean PSI jumping above 7 on
+the current and torque columns, but F1 stayed at 1.0. The reason is that
+the model relies almost only on the engineered torque_deviation_*
+features, which were not scaled in that drift run.
 
-We verify this two ways:
-1. Native sklearn feature_importances_ from the GradientBoosting estimator.
-2. Permutation importance on the held-out test set (model-agnostic, more robust).
+We check this in two ways:
+1. Native sklearn feature_importances_ from the GradientBoosting model.
+2. Permutation importance on the test set, which does not depend on the
+   model internals.
 
-Both are logged to MLflow as artifacts and metrics under the existing
+Both numbers are saved to MLflow as files and metrics under the same
 experiment, so the result lives next to the runs it explains.
 """
 from __future__ import annotations
@@ -26,8 +27,8 @@ from sklearn.inspection import permutation_importance
 
 ROOT = Path(__file__).resolve().parents[1]
 TRACKING_URI = f"sqlite:///{ROOT / 'artifacts' / 'mlflow.db'}"
-EXPERIMENT = "conveyor-anomaly-detection"
-MODEL_URI = "models:/conveyor-anomaly-detector@production"
+EXPERIMENT = "lineprotect-detection"
+MODEL_URI = "models:/lineprotect-anomaly-detector@production"
 
 
 def main() -> None:
@@ -38,13 +39,13 @@ def main() -> None:
     y_test = test.pop("anomaly")
 
     pyfunc = mlflow.pyfunc.load_model(MODEL_URI)
-    # Reach into the underlying sklearn pipeline to get feature_importances_.
+    # We need the inner sklearn pipeline to read feature_importances_.
     sk_pipeline = pyfunc._model_impl.sklearn_model
     gb = sk_pipeline.named_steps["model"]
 
     native = pd.Series(gb.feature_importances_, index=test.columns).sort_values(ascending=False)
 
-    # Permutation importance — model-agnostic, computed on the test set.
+    # Permutation importance is computed on the test set.
     perm = permutation_importance(sk_pipeline, test, y_test, n_repeats=10, random_state=42, n_jobs=-1)
     perm_series = pd.Series(perm.importances_mean, index=test.columns).sort_values(ascending=False)
 
@@ -60,7 +61,7 @@ def main() -> None:
 
     print("\nFeature importance (sorted by native):")
     print(summary.to_string(float_format=lambda x: f"{x:.4f}"))
-    print(f"\nShare of importance held by torque_deviation_* features:")
+    print(f"\nShare of importance from torque_deviation_* features:")
     print(f"  native:      {deviation_share_native:.2%}")
     print(f"  permutation: {deviation_share_perm:.2%}")
 

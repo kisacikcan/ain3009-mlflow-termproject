@@ -1,8 +1,8 @@
-"""Batch predict using the production-aliased model from the MLflow Registry.
+"""Batch predict with the production model from the MLflow Registry.
 
-Loads `models:/conveyor-anomaly-detector@production` via pyfunc, scores the
-held-out test split, and writes predictions to disk. This is the offline
-deployment scenario from the assignment brief.
+This script loads `models:/lineprotect-anomaly-detector@production` with
+pyfunc, scores the held out test split and saves the predictions to disk.
+It is the offline deployment case for the project.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 TRACKING_URI = f"sqlite:///{ROOT / 'artifacts' / 'mlflow.db'}"
-MODEL_URI = "models:/conveyor-anomaly-detector@production"
+MODEL_URI = "models:/lineprotect-anomaly-detector@production"
 
 
 def main() -> None:

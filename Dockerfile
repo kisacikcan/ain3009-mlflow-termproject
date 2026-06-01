@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1.7
-# Two-stage build: install deps once, then bake the trained pipeline into the
-# final image so the REST endpoint comes up ready-to-serve. For a real
-# deployment the registry would live outside the image; baking it in keeps
-# the academic submission fully self-contained.
+# Two stage build. The first stage installs the python dependencies. The
+# second stage copies them in, runs the full pipeline once at build time
+# and ends up with a model that is ready to serve. In a real deployment
+# the registry would be outside the image, but baking it in here keeps
+# the project self contained for the submission.
 
 FROM python:3.12-slim AS builder
 
@@ -25,14 +26,14 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 COPY mlops/ mlops/
 COPY test_payload.json .
 
-# Bake the lifecycle: data prep -> 5 train runs -> 2 hyperopt families ->
-# v1/v2 registry transition -> batch predict -> drift monitoring -> importance.
-# After this, the production-aliased model is loadable straight from disk.
+# Run the full pipeline at build time: data prep, 5 train runs,
+# 2 hyperopt families, v1 and v2 registry, batch predict, drift and
+# importance. After this, the production model can be loaded from disk.
 RUN bash mlops/run_all.sh
 
 EXPOSE 5001
 CMD ["mlflow", "models", "serve", \
-     "-m", "models:/conveyor-anomaly-detector@production", \
+     "-m", "models:/lineprotect-anomaly-detector@production", \
      "--env-manager", "local", \
      "--host", "0.0.0.0", \
      "--port", "5001"]

@@ -1,13 +1,13 @@
-# Two services on the same baked image: the production REST endpoint and the
-# MLflow tracking UI. Bring both up with `docker compose up`; visit
-# http://localhost:5000 for the UI and POST to http://localhost:5001/invocations
-# for predictions.
+# Two services on the same image: the production REST endpoint and the
+# MLflow tracking UI. Start both with `docker compose up`. Visit
+# http://localhost:5000 for the UI. POST to http://localhost:5001/invocations
+# to get predictions.
 
 services:
   serve:
     build: .
-    image: mlops-termproject:latest
-    container_name: mlops-serve
+    image: lineprotect:latest
+    container_name: lineprotect-serve
     ports:
       - "5001:5001"
     healthcheck:
@@ -18,10 +18,10 @@ services:
       start_period: 30s
 
   ui:
-    image: mlops-termproject:latest
+    image: lineprotect:latest
     depends_on:
       - serve
-    container_name: mlops-ui
+    container_name: lineprotect-ui
     ports:
       - "5000:5000"
     environment:

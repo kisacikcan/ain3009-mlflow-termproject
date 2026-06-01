@@ -1,4 +1,4 @@
-"""Unit tests for synthetic anomaly injection and IQR labeling."""
+"""Unit tests for the anomaly injection and the IQR labeling."""
 from __future__ import annotations
 
 import numpy as np
@@ -6,7 +6,7 @@ import numpy as np
 
 def test_iqr_labeling_marks_extreme_values(data_prep, synthetic_telemetry):
     df = synthetic_telemetry.copy()
-    # Force one row to have an extreme deviation that any IQR rule must catch.
+    # Put a very large value in one row. Any IQR rule should catch it.
     df.loc[0, "torque_deviation_km1_km2"] = 1000.0
     flags = data_prep.label_iqr_outliers(df)
     assert flags.loc[0], "Extreme deviation row must be flagged by IQR rule"
@@ -24,7 +24,7 @@ def test_injection_returns_consistent_mask(data_prep, synthetic_telemetry):
     mask = data_prep.inject_anomalies(df, rng)
 
     expected_min = int(len(df) * data_prep.SPIKE_RATE)
-    assert mask.sum() >= expected_min, "At least the spike-rate fraction must be injected"
+    assert mask.sum() >= expected_min, "At least the spike rate fraction must be injected"
     assert mask.sum() <= len(df) * 0.15, "Injection should stay under 15% of rows"
 
 
@@ -33,7 +33,7 @@ def test_injection_is_deterministic_with_seed(data_prep, synthetic_telemetry):
     df2 = synthetic_telemetry.copy()
     mask1 = data_prep.inject_anomalies(df1, np.random.default_rng(42))
     mask2 = data_prep.inject_anomalies(df2, np.random.default_rng(42))
-    assert mask1.equals(mask2), "Same seed must produce identical injection masks"
+    assert mask1.equals(mask2), "Same seed must give the same injection mask"
 
 
 def test_recompute_deviations_keeps_physics_consistent(data_prep, synthetic_telemetry):

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# End-to-end pipeline: data prep -> experiments -> tuning -> registry -> serve -> drift.
+# Full pipeline: data prep, train, tune, register, serve, drift, importance.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-# Use the venv interpreter when present (local dev), otherwise fall back to
-# whatever `python` resolves to (Docker containers, CI runners).
+# Use the venv python when it exists (local dev). Otherwise fall back to
+# whatever python is on PATH (Docker, CI runners).
 if [ -x ".venv/bin/python" ]; then
     PY=.venv/bin/python
 else
