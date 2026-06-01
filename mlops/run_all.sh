@@ -3,7 +3,13 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-PY=.venv/bin/python
+# Use the venv interpreter when present (local dev), otherwise fall back to
+# whatever `python` resolves to (Docker containers, CI runners).
+if [ -x ".venv/bin/python" ]; then
+    PY=.venv/bin/python
+else
+    PY=$(command -v python3 || command -v python)
+fi
 
 $PY mlops/scripts/01_data_prep.py
 $PY mlops/scripts/02_train_experiments.py
