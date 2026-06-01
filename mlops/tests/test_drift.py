@@ -33,3 +33,27 @@ def test_psi_handles_degenerate_distribution(drift_module):
     # Should return 0 (or a sentinel) without crashing.
     score = drift_module.psi(expected, actual)
     assert score == 0.0
+
+
+def test_drift_clean_mode_is_identity(drift_module, synthetic_telemetry):
+    out = drift_module.inject_window_drift(synthetic_telemetry, "clean")
+    assert out.equals(synthetic_telemetry), "clean mode must return identical frame"
+
+
+def test_drift_sudden_scales_current_torque(drift_module, synthetic_telemetry):
+    out = drift_module.inject_window_drift(synthetic_telemetry, "sudden")
+    actual_cols = [c for c in synthetic_telemetry.columns if "actual" in c]
+    for col in actual_cols:
+        ratio = (out[col] / synthetic_telemetry[col]).mean()
+        assert abs(ratio - 1.15) < 0.01, f"sudden drift should scale {col} by ~1.15x"
+
+
+def test_drift_concept_inverts_target_feature(drift_module, synthetic_telemetry):
+    out = drift_module.inject_window_drift(synthetic_telemetry, "concept")
+    assert (out["torque_deviation_km2_km4"] == -synthetic_telemetry["torque_deviation_km2_km4"]).all()
+
+
+def test_drift_unknown_mode_raises(drift_module, synthetic_telemetry):
+    import pytest
+    with pytest.raises(ValueError, match="unknown drift mode"):
+        drift_module.inject_window_drift(synthetic_telemetry, "nonsense")
